@@ -1,0 +1,1239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Office Desk Manager - Firebase Enhanced</title>
+  
+  <!-- React -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  
+  <!-- Firebase -->
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+  
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
+    }
+    #root {
+      min-height: 100vh;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .dragging {
+      opacity: 0.5;
+      cursor: grabbing !important;
+    }
+    .drag-over {
+      background: rgba(34, 211, 238, 0.2) !important;
+      border: 2px dashed #22d3ee !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    // ==========================================
+    // FIREBASE CONFIGURATION
+    // ==========================================
+    const firebaseConfig = {
+      apiKey: "AIzaSyBHdma26qYj5gS-FGaBTqWSgD_J26UscP4",
+      authDomain: "desk-management-system-dca49.firebaseapp.com",
+      databaseURL: "https://desk-management-system-dca49-default-rtdb.europe-west1.firebasedatabase.app",
+      projectId: "desk-management-system-dca49",
+      storageBucket: "desk-management-system-dca49.firebasestorage.app",
+      messagingSenderId: "35828557985",
+      appId: "1:35828557985:web:1e3acb8a94f265d90f68e0",
+      measurementId: "G-FW7TSHYG2E"
+  };
+
+    // Initialize Firebase
+    let database;
+    try {
+      if (!firebase.apps.length) {
+        firebase.initializeApp(firebaseConfig);
+      }
+      database = firebase.database();
+    } catch (error) {
+      console.error("Firebase initialization error:", error);
+    }
+
+    // Firebase Storage Wrapper
+    const storage = {
+      get: async (key) => {
+        try {
+          const snapshot = await database.ref(key).once('value');
+          const value = snapshot.val();
+          return value ? { value: JSON.stringify(value) } : null;
+        } catch (error) {
+          console.error('Firebase get error:', error);
+          return null;
+        }
+      },
+      
+      set: async (key, value) => {
+        try {
+          const data = JSON.parse(value);
+          await database.ref(key).set(data);
+          return { value };
+        } catch (error) {
+          console.error('Firebase set error:', error);
+          return null;
+        }
+      },
+      
+      // Listen to real-time updates
+      onValue: (key, callback) => {
+        database.ref(key).on('value', (snapshot) => {
+          const value = snapshot.val();
+          callback(value ? JSON.stringify(value) : null);
+        });
+      },
+      
+      // Stop listening
+      off: (key) => {
+        database.ref(key).off();
+      }
+    };
+
+    function DeskManagement() {
+      const [desks, setDesks] = useState([]);
+      const [selectedDesk, setSelectedDesk] = useState(null);
+      const [userName, setUserName] = useState('');
+      const [showBookingModal, setShowBookingModal] = useState(false);
+      const [showSettingsModal, setShowSettingsModal] = useState(false);
+      const [loading, setLoading] = useState(true);
+      const [deskLayout, setDeskLayout] = useState([
+        { 
+          row: 1, 
+          desks: [
+            { type: 'window', count: 2 },
+            { type: 'standard', count: 2 }
+          ]
+        },
+        { 
+          row: 2, 
+          desks: [
+            { type: 'standard', count: 4 }
+          ]
+        },
+        { 
+          row: 3, 
+          desks: [
+            { type: 'standard', count: 3 },
+            { type: 'corridor', count: 1 }
+          ]
+        }
+      ]);
+      const [tempLayout, setTempLayout] = useState([]);
+      const [filterStatus, setFilterStatus] = useState('all');
+      const [filterType, setFilterType] = useState('all');
+      const [searchQuery, setSearchQuery] = useState('');
+      const [draggedDesk, setDraggedDesk] = useState(null);
+
+      useEffect(() => {
+        loadConfiguration();
+        
+        // Real-time listeners for Firebase
+        storage.onValue('office-desks-v2', (value) => {
+          if (value) {
+            setDesks(JSON.parse(value));
+          }
+        });
+        
+        storage.onValue('office-layout-config-v2', (value) => {
+          if (value) {
+            setDeskLayout(JSON.parse(value));
+          }
+        });
+        
+        // Cleanup listeners on unmount
+        return () => {
+          storage.off('office-desks-v2');
+          storage.off('office-layout-config-v2');
+        };
+      }, []);
+
+      const loadConfiguration = async () => {
+        try {
+          const layoutResult = await storage.get('office-layout-config-v2');
+          if (layoutResult && layoutResult.value) {
+            const savedLayout = JSON.parse(layoutResult.value);
+            setDeskLayout(savedLayout);
+            await loadDesks(savedLayout);
+          } else {
+            await loadDesks(deskLayout);
+          }
+        } catch (error) {
+          console.log('Initializing with default layout');
+          await loadDesks(deskLayout);
+        }
+      };
+
+      const loadDesks = async (layout) => {
+        try {
+          const result = await storage.get('office-desks-v2');
+          if (result && result.value) {
+            const savedDesks = JSON.parse(result.value);
+            setDesks(savedDesks);
+          } else {
+            const initialDesks = generateDesksFromLayout(layout);
+            setDesks(initialDesks);
+            await storage.set('office-desks-v2', JSON.stringify(initialDesks));
+          }
+        } catch (error) {
+          console.log('Initializing new desk layout');
+          const initialDesks = generateDesksFromLayout(layout);
+          setDesks(initialDesks);
+          await storage.set('office-desks-v2', JSON.stringify(initialDesks));
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      const generateDesksFromLayout = (layout) => {
+        const newDesks = [];
+        layout.forEach((row) => {
+          let positionCounter = 1;
+          row.desks.forEach((deskGroup) => {
+            for (let i = 0; i < deskGroup.count; i++) {
+              newDesks.push({
+                id: `${row.row}-${positionCounter}`,
+                row: row.row,
+                position: positionCounter,
+                type: deskGroup.type,
+                occupied: false,
+                user: null,
+                bookedUntil: null
+              });
+              positionCounter++;
+            }
+          });
+        });
+        return newDesks;
+      };
+
+      const handleDeskClick = (desk) => {
+        if (draggedDesk) return; // Ignore clicks during drag
+        setSelectedDesk(desk);
+        if (!desk.occupied) {
+          setShowBookingModal(true);
+        }
+      };
+
+      const bookDesk = async () => {
+        if (!userName.trim() || !selectedDesk) return;
+
+        const updatedDesks = desks.map(desk => {
+          if (desk.id === selectedDesk.id) {
+            return {
+              ...desk,
+              occupied: true,
+              user: userName.trim(),
+              bookedUntil: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+            };
+          }
+          return desk;
+        });
+
+        setDesks(updatedDesks);
+        await storage.set('office-desks-v2', JSON.stringify(updatedDesks));
+        setShowBookingModal(false);
+        setUserName('');
+        setSelectedDesk(null);
+      };
+
+      const releaseDesk = async (deskId) => {
+        const updatedDesks = desks.map(desk => {
+          if (desk.id === deskId) {
+            return {
+              ...desk,
+              occupied: false,
+              user: null,
+              bookedUntil: null
+            };
+          }
+          return desk;
+        });
+
+        setDesks(updatedDesks);
+        await storage.set('office-desks-v2', JSON.stringify(updatedDesks));
+        setSelectedDesk(null);
+      };
+
+      // Drag and Drop handlers
+      const handleDragStart = (e, desk) => {
+        setDraggedDesk(desk);
+        e.dataTransfer.effectAllowed = 'move';
+        e.target.classList.add('dragging');
+      };
+
+      const handleDragEnd = (e) => {
+        e.target.classList.remove('dragging');
+        setDraggedDesk(null);
+      };
+
+      const handleDragOver = (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+      };
+
+      const handleDragEnter = (e, desk) => {
+        e.preventDefault();
+        if (draggedDesk && draggedDesk.id !== desk.id) {
+          e.currentTarget.classList.add('drag-over');
+        }
+      };
+
+      const handleDragLeave = (e) => {
+        e.currentTarget.classList.remove('drag-over');
+      };
+
+      const handleDrop = async (e, targetDesk) => {
+        e.preventDefault();
+        e.currentTarget.classList.remove('drag-over');
+        
+        if (!draggedDesk || draggedDesk.id === targetDesk.id) return;
+
+        const updatedDesks = desks.map(desk => {
+          if (desk.id === draggedDesk.id) {
+            return {
+              ...desk,
+              row: targetDesk.row,
+              position: targetDesk.position,
+              id: targetDesk.id
+            };
+          } else if (desk.id === targetDesk.id) {
+            return {
+              ...desk,
+              row: draggedDesk.row,
+              position: draggedDesk.position,
+              id: draggedDesk.id
+            };
+          }
+          return desk;
+        });
+
+        setDesks(updatedDesks);
+        await storage.set('office-desks-v2', JSON.stringify(updatedDesks));
+        setDraggedDesk(null);
+      };
+
+      const getDesksByRow = (rowNumber) => {
+        let filtered = desks.filter(desk => desk.row === rowNumber);
+        
+        if (filterStatus === 'available') {
+          filtered = filtered.filter(desk => !desk.occupied);
+        } else if (filterStatus === 'occupied') {
+          filtered = filtered.filter(desk => desk.occupied);
+        }
+        
+        if (filterType !== 'all') {
+          filtered = filtered.filter(desk => desk.type === filterType);
+        }
+        
+        if (searchQuery.trim()) {
+          filtered = filtered.filter(desk => 
+            desk.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
+            (desk.user && desk.user.toLowerCase().includes(searchQuery.toLowerCase()))
+          );
+        }
+        
+        return filtered.sort((a, b) => a.position - b.position);
+      };
+
+      const getFilteredRows = () => {
+        return deskLayout.filter(row => getDesksByRow(row.row).length > 0);
+      };
+
+      const clearFilters = () => {
+        setFilterStatus('all');
+        setFilterType('all');
+        setSearchQuery('');
+      };
+
+      const openSettings = () => {
+        setTempLayout(JSON.parse(JSON.stringify(deskLayout)));
+        setShowSettingsModal(true);
+      };
+
+      const addDeskGroupToRow = (rowIndex) => {
+        const updated = [...tempLayout];
+        updated[rowIndex].desks.push({ type: 'standard', count: 1 });
+        setTempLayout(updated);
+      };
+
+      const removeDeskGroupFromRow = (rowIndex, groupIndex) => {
+        const updated = [...tempLayout];
+        if (updated[rowIndex].desks.length > 1) {
+          updated[rowIndex].desks.splice(groupIndex, 1);
+          setTempLayout(updated);
+        }
+      };
+
+      const updateDeskGroupType = (rowIndex, groupIndex, newType) => {
+        const updated = [...tempLayout];
+        updated[rowIndex].desks[groupIndex].type = newType;
+        setTempLayout(updated);
+      };
+
+      const updateDeskGroupCount = (rowIndex, groupIndex, newCount) => {
+        const updated = [...tempLayout];
+        updated[rowIndex].desks[groupIndex].count = Math.max(1, Math.min(10, parseInt(newCount) || 1));
+        setTempLayout(updated);
+      };
+
+      const addRow = () => {
+        const newRow = {
+          row: tempLayout.length + 1,
+          desks: [{ type: 'standard', count: 4 }]
+        };
+        setTempLayout([...tempLayout, newRow]);
+      };
+
+      const removeRow = (rowIndex) => {
+        if (tempLayout.length <= 1) return;
+        const updated = tempLayout.filter((_, idx) => idx !== rowIndex);
+        updated.forEach((row, idx) => {
+          row.row = idx + 1;
+        });
+        setTempLayout(updated);
+      };
+
+      const saveLayout = async () => {
+        await storage.set('office-layout-config-v2', JSON.stringify(tempLayout));
+        
+        const newDesks = generateDesksFromLayout(tempLayout);
+        
+        setDesks(newDesks);
+        setDeskLayout(tempLayout);
+        await storage.set('office-desks-v2', JSON.stringify(newDesks));
+        setShowSettingsModal(false);
+      };
+
+      const stats = {
+        total: desks.length,
+        occupied: desks.filter(d => d.occupied).length,
+        available: desks.filter(d => !d.occupied).length
+      };
+
+      const getDeskIcon = (type) => {
+        switch (type) {
+          case 'window':
+            return '🪟';
+          case 'corridor':
+            return '🚪';
+          default:
+            return '💺';
+        }
+      };
+
+      const filteredRows = getFilteredRows();
+
+      if (loading) {
+        return (
+          <div style={styles.container}>
+            <div style={{ textAlign: 'center', padding: '60px', color: '#94a3b8' }}>
+              Loading desk configuration...
+            </div>
+          </div>
+        );
+      }
+
+      return (
+        <div style={styles.container}>
+          <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+          
+          {/* Header */}
+          <div style={styles.header}>
+            <div>
+              <h1 style={styles.title}>Office Desk Manager</h1>
+              <p style={styles.subtitle}>Firebase Realtime • Drag desks to rearrange</p>
+            </div>
+            <button style={styles.settingsButton} onClick={openSettings}>
+              ⚙️ Configure Layout
+            </button>
+          </div>
+
+          {/* Stats Bar */}
+          <div style={styles.statsBar}>
+            <div style={styles.statCard}>
+              <div style={styles.statValue}>{stats.total}</div>
+              <div style={styles.statLabel}>Total Desks</div>
+            </div>
+            <div style={styles.statCard}>
+              <div style={{...styles.statValue, color: '#22d3ee'}}>{stats.available}</div>
+              <div style={styles.statLabel}>Available</div>
+            </div>
+            <div style={styles.statCard}>
+              <div style={{...styles.statValue, color: '#f87171'}}>{stats.occupied}</div>
+              <div style={styles.statLabel}>Occupied</div>
+            </div>
+          </div>
+
+          {/* Filters */}
+          <div style={styles.filterBar}>
+            <div style={styles.filterGroup}>
+              <label style={styles.filterLabel}>Status:</label>
+              <select 
+                style={styles.filterSelect} 
+                value={filterStatus} 
+                onChange={(e) => setFilterStatus(e.target.value)}
+              >
+                <option value="all">All Desks</option>
+                <option value="available">Available Only</option>
+                <option value="occupied">Occupied Only</option>
+              </select>
+            </div>
+
+            <div style={styles.filterGroup}>
+              <label style={styles.filterLabel}>Type:</label>
+              <select 
+                style={styles.filterSelect} 
+                value={filterType} 
+                onChange={(e) => setFilterType(e.target.value)}
+              >
+                <option value="all">All Types</option>
+                <option value="window">Window</option>
+                <option value="standard">Standard</option>
+                <option value="corridor">Corridor</option>
+              </select>
+            </div>
+
+            <input
+              type="text"
+              placeholder="Search by desk or user..."
+              style={styles.searchInput}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+
+            {(filterStatus !== 'all' || filterType !== 'all' || searchQuery) && (
+              <button style={styles.clearFiltersButton} onClick={clearFilters}>
+                Clear Filters
+              </button>
+            )}
+          </div>
+
+          {/* Desk Grid */}
+          <div style={styles.deskGrid}>
+            {filteredRows.length === 0 ? (
+              <div style={styles.noResults}>
+                <div style={styles.noResultsText}>No desks match your filters</div>
+                <button style={styles.clearFiltersButtonLarge} onClick={clearFilters}>
+                  Clear All Filters
+                </button>
+              </div>
+            ) : (
+              filteredRows.map((row) => (
+                <div key={row.row} style={styles.row}>
+                  <div style={styles.rowLabel}>Row {row.row}</div>
+                  <div style={styles.deskRow}>
+                    {getDesksByRow(row.row).map((desk) => (
+                      <div
+                        key={desk.id}
+                        style={{
+                          ...styles.desk,
+                          ...(desk.occupied ? styles.deskOccupied : styles.deskAvailable),
+                          ...(desk.type === 'window' ? styles.deskWindow : {}),
+                          ...(desk.type === 'corridor' ? styles.deskCorridor : {}),
+                        }}
+                        draggable
+                        onDragStart={(e) => handleDragStart(e, desk)}
+                        onDragEnd={handleDragEnd}
+                        onDragOver={handleDragOver}
+                        onDragEnter={(e) => handleDragEnter(e, desk)}
+                        onDragLeave={handleDragLeave}
+                        onDrop={(e) => handleDrop(e, desk)}
+                        onClick={() => handleDeskClick(desk)}
+                      >
+                        <div style={styles.deskIcon}>{getDeskIcon(desk.type)}</div>
+                        <div style={styles.deskId}>{desk.id}</div>
+                        <div style={styles.deskType}>{desk.type}</div>
+                        {desk.occupied ? (
+                          <>
+                            <div style={styles.occupiedText}>Occupied</div>
+                            <div style={styles.userName}>{desk.user}</div>
+                            <button
+                              style={styles.releaseButton}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                releaseDesk(desk.id);
+                              }}
+                            >
+                              Release
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <div style={styles.availableText}>Available</div>
+                            <div style={styles.clickToBook}>Click to book</div>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Booking Modal */}
+          {showBookingModal && selectedDesk && (
+            <div style={styles.modalBackdrop} onClick={() => setShowBookingModal(false)}>
+              <div style={styles.modalContent} onClick={(e) => e.stopPropagation()}>
+                <h2 style={styles.modalTitle}>Book Desk {selectedDesk.id}</h2>
+                <p style={styles.modalSubtitle}>
+                  {getDeskIcon(selectedDesk.type)} {selectedDesk.type} desk
+                </p>
+                <input
+                  type="text"
+                  placeholder="Enter your name"
+                  style={styles.input}
+                  value={userName}
+                  onChange={(e) => setUserName(e.target.value)}
+                  onKeyPress={(e) => e.key === 'Enter' && bookDesk()}
+                  autoFocus
+                />
+                <div style={styles.modalActions}>
+                  <button style={styles.cancelButton} onClick={() => setShowBookingModal(false)}>
+                    Cancel
+                  </button>
+                  <button 
+                    style={{
+                      ...styles.bookButton,
+                      opacity: userName.trim() ? 1 : 0.5,
+                      cursor: userName.trim() ? 'pointer' : 'not-allowed'
+                    }} 
+                    onClick={bookDesk}
+                    disabled={!userName.trim()}
+                  >
+                    Book Desk
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Settings Modal */}
+          {showSettingsModal && (
+            <div style={styles.modalBackdrop} onClick={() => setShowSettingsModal(false)}>
+              <div style={{...styles.modalContent, maxWidth: '600px'}} onClick={(e) => e.stopPropagation()}>
+                <h2 style={styles.modalTitle}>Configure Office Layout</h2>
+                <p style={styles.modalSubtitle}>Mix different desk types in each row</p>
+                
+                <div style={styles.settingsContent}>
+                  {tempLayout.map((row, rowIndex) => (
+                    <div key={rowIndex} style={styles.rowConfig}>
+                      <div style={styles.rowConfigHeader}>
+                        <div style={styles.rowConfigTitle}>Row {row.row}</div>
+                        <button
+                          style={styles.removeRowButton}
+                          onClick={() => removeRow(rowIndex)}
+                          disabled={tempLayout.length <= 1}
+                        >
+                          Remove Row
+                        </button>
+                      </div>
+
+                      {row.desks.map((deskGroup, groupIndex) => (
+                        <div key={groupIndex} style={{
+                          background: 'rgba(30, 41, 59, 0.4)',
+                          padding: '12px',
+                          borderRadius: '6px',
+                          marginBottom: '8px',
+                          border: '1px solid rgba(148, 163, 184, 0.1)'
+                        }}>
+                          <div style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            marginBottom: '8px'
+                          }}>
+                            <div style={{ fontSize: '13px', color: '#94a3b8' }}>
+                              Desk Group {groupIndex + 1}
+                            </div>
+                            {row.desks.length > 1 && (
+                              <button
+                                style={{
+                                  padding: '4px 8px',
+                                  background: 'rgba(248, 113, 113, 0.2)',
+                                  border: '1px solid rgba(248, 113, 113, 0.3)',
+                                  borderRadius: '4px',
+                                  color: '#fca5a5',
+                                  fontSize: '11px',
+                                  cursor: 'pointer'
+                                }}
+                                onClick={() => removeDeskGroupFromRow(rowIndex, groupIndex)}
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                          <div style={styles.rowConfigInputs}>
+                            <div style={styles.inputGroup}>
+                              <label style={styles.inputLabel}>Desk Type</label>
+                              <select
+                                style={styles.selectInput}
+                                value={deskGroup.type}
+                                onChange={(e) => updateDeskGroupType(rowIndex, groupIndex, e.target.value)}
+                              >
+                                <option value="standard">Standard</option>
+                                <option value="window">Window</option>
+                                <option value="corridor">Corridor</option>
+                              </select>
+                            </div>
+                            <div style={styles.inputGroup}>
+                              <label style={styles.inputLabel}>Number of Desks</label>
+                              <input
+                                type="number"
+                                min="1"
+                                max="10"
+                                style={styles.numberInput}
+                                value={deskGroup.count}
+                                onChange={(e) => updateDeskGroupCount(rowIndex, groupIndex, e.target.value)}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+
+                      <button
+                        style={{
+                          width: '100%',
+                          padding: '8px',
+                          background: 'rgba(34, 211, 238, 0.1)',
+                          border: '1px dashed rgba(34, 211, 238, 0.3)',
+                          borderRadius: '6px',
+                          color: '#22d3ee',
+                          fontSize: '12px',
+                          cursor: 'pointer',
+                          marginTop: '8px'
+                        }}
+                        onClick={() => addDeskGroupToRow(rowIndex)}
+                      >
+                        + Add Desk Group to Row
+                      </button>
+                    </div>
+                  ))}
+
+                  <button style={styles.addRowButton} onClick={addRow}>
+                    + Add New Row
+                  </button>
+                </div>
+
+                <div style={styles.settingsFooter}>
+                  <div style={styles.settingsWarning}>
+                    ⚠️ Saving will reset all current bookings
+                  </div>
+                  <div style={styles.modalActions}>
+                    <button style={styles.cancelButton} onClick={() => setShowSettingsModal(false)}>
+                      Cancel
+                    </button>
+                    <button style={styles.bookButton} onClick={saveLayout}>
+                      Save Layout
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Info Panel */}
+          {selectedDesk && !showBookingModal && (
+            <div style={styles.infoPanel}>
+              <div style={styles.infoPanelContent}>
+                <h3 style={styles.infoPanelTitle}>Desk {selectedDesk.id}</h3>
+                <div style={styles.infoPanelDetail}>
+                  <span>{getDeskIcon(selectedDesk.type)}</span>
+                  <span>{selectedDesk.type}</span>
+                </div>
+                {selectedDesk.occupied && (
+                  <>
+                    <div style={styles.infoPanelDetail}>
+                      <span>👤</span>
+                      <span>{selectedDesk.user}</span>
+                    </div>
+                    <div style={styles.infoPanelDetail}>
+                      <span>📅</span>
+                      <span>Until {new Date(selectedDesk.bookedUntil).toLocaleDateString()}</span>
+                    </div>
+                  </>
+                )}
+                <button style={styles.closeInfoButton} onClick={() => setSelectedDesk(null)}>
+                  Close
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const styles = {
+      container: {
+        minHeight: '100vh',
+        background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)',
+        padding: '24px',
+        fontFamily: "'Outfit', sans-serif",
+      },
+      header: {
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'flex-start',
+        marginBottom: '32px',
+      },
+      title: {
+        fontSize: '36px',
+        fontWeight: '700',
+        margin: '0 0 8px 0',
+        background: 'linear-gradient(135deg, #22d3ee 0%, #06b6d4 100%)',
+        WebkitBackgroundClip: 'text',
+        WebkitTextFillColor: 'transparent',
+        backgroundClip: 'text',
+      },
+      subtitle: {
+        fontSize: '16px',
+        color: '#94a3b8',
+        margin: 0,
+      },
+      settingsButton: {
+        padding: '12px 24px',
+        background: 'rgba(148, 163, 184, 0.1)',
+        border: '1px solid rgba(148, 163, 184, 0.3)',
+        borderRadius: '10px',
+        color: '#cbd5e1',
+        fontSize: '14px',
+        cursor: 'pointer',
+        fontFamily: "'Outfit', sans-serif",
+        fontWeight: '500',
+        transition: 'all 0.2s',
+      },
+      statsBar: {
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+        gap: '16px',
+        marginBottom: '32px',
+      },
+      statCard: {
+        background: 'linear-gradient(135deg, rgba(30, 41, 59, 0.8) 0%, rgba(15, 23, 42, 0.8) 100%)',
+        borderRadius: '12px',
+        padding: '20px',
+        border: '1px solid rgba(148, 163, 184, 0.2)',
+        textAlign: 'center',
+      },
+      statValue: {
+        fontSize: '32px',
+        fontWeight: '700',
+        color: '#f1f5f9',
+        marginBottom: '4px',
+      },
+      statLabel: {
+        fontSize: '14px',
+        color: '#94a3b8',
+        textTransform: 'uppercase',
+        letterSpacing: '0.05em',
+      },
+      filterBar: {
+        display: 'flex',
+        gap: '16px',
+        marginBottom: '32px',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+      },
+      filterGroup: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+      },
+      filterLabel: {
+        fontSize: '14px',
+        color: '#94a3b8',
+        fontWeight: '500',
+      },
+      filterSelect: {
+        padding: '10px 16px',
+        background: 'rgba(15, 23, 42, 0.8)',
+        border: '1px solid rgba(148, 163, 184, 0.3)',
+        borderRadius: '8px',
+        color: '#f1f5f9',
+        fontSize: '14px',
+        fontFamily: "'Outfit', sans-serif",
+        cursor: 'pointer',
+        outline: 'none',
+      },
+      searchInput: {
+        flex: 1,
+        minWidth: '200px',
+        padding: '10px 16px',
+        background: 'rgba(15, 23, 42, 0.8)',
+        border: '1px solid rgba(148, 163, 184, 0.3)',
+        borderRadius: '8px',
+        color: '#f1f5f9',
+        fontSize: '14px',
+        fontFamily: "'Outfit', sans-serif",
+        outline: 'none',
+      },
+      clearFiltersButton: {
+        padding: '10px 20px',
+        background: 'rgba(34, 211, 238, 0.1)',
+        border: '1px solid rgba(34, 211, 238, 0.3)',
+        borderRadius: '8px',
+        color: '#22d3ee',
+        fontSize: '14px',
+        cursor: 'pointer',
+        fontFamily: "'Outfit', sans-serif",
+        fontWeight: '500',
+      },
+      deskGrid: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '24px',
+      },
+      row: {
+        animation: 'fadeIn 0.3s ease-out',
+      },
+      rowLabel: {
+        fontSize: '18px',
+        fontWeight: '600',
+        color: '#22d3ee',
+        marginBottom: '12px',
+        paddingLeft: '4px',
+      },
+      deskRow: {
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))',
+        gap: '16px',
+      },
+      desk: {
+        background: 'linear-gradient(135deg, rgba(30, 41, 59, 0.9) 0%, rgba(15, 23, 42, 0.9) 100%)',
+        borderRadius: '12px',
+        padding: '20px',
+        cursor: 'grab',
+        transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+        border: '1px solid rgba(148, 163, 184, 0.2)',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        textAlign: 'center',
+        position: 'relative',
+        overflow: 'hidden',
+      },
+      deskAvailable: {
+        borderColor: 'rgba(34, 211, 238, 0.3)',
+        boxShadow: '0 4px 12px rgba(34, 211, 238, 0.1)',
+      },
+      deskOccupied: {
+        borderColor: 'rgba(248, 113, 113, 0.3)',
+        boxShadow: '0 4px 12px rgba(248, 113, 113, 0.1)',
+      },
+      deskWindow: {
+        background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.2) 0%, rgba(30, 41, 59, 0.9) 100%)',
+      },
+      deskCorridor: {
+        background: 'linear-gradient(135deg, rgba(251, 146, 60, 0.2) 0%, rgba(30, 41, 59, 0.9) 100%)',
+      },
+      deskIcon: {
+        fontSize: '32px',
+        marginBottom: '8px',
+      },
+      deskId: {
+        fontSize: '16px',
+        fontWeight: '700',
+        color: '#f1f5f9',
+        marginBottom: '4px',
+      },
+      deskType: {
+        fontSize: '12px',
+        color: '#94a3b8',
+        textTransform: 'capitalize',
+        marginBottom: '12px',
+      },
+      userName: {
+        fontSize: '14px',
+        color: '#f1f5f9',
+        fontWeight: '600',
+        marginTop: '8px',
+      },
+      occupiedText: {
+        fontSize: '15px',
+        color: '#f87171',
+        fontWeight: '600',
+      },
+      availableText: {
+        fontSize: '15px',
+        color: '#22d3ee',
+        fontWeight: '600',
+      },
+      clickToBook: {
+        fontSize: '12px',
+        color: '#64748b',
+        marginTop: '4px',
+      },
+      releaseButton: {
+        marginTop: '8px',
+        padding: '6px 16px',
+        background: 'rgba(248, 113, 113, 0.2)',
+        border: '1px solid rgba(248, 113, 113, 0.4)',
+        borderRadius: '6px',
+        color: '#fca5a5',
+        fontSize: '12px',
+        cursor: 'pointer',
+        transition: 'all 0.2s',
+        fontFamily: "'Outfit', sans-serif",
+        fontWeight: '500',
+      },
+      modalBackdrop: {
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        background: 'rgba(0, 0, 0, 0.7)',
+        backdropFilter: 'blur(4px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 1000,
+      },
+      modalContent: {
+        background: 'linear-gradient(135deg, #1e293b 0%, #0f172a 100%)',
+        borderRadius: '16px',
+        padding: '32px',
+        maxWidth: '400px',
+        width: '90%',
+        border: '1px solid rgba(148, 163, 184, 0.2)',
+        boxShadow: '0 20px 60px rgba(0, 0, 0, 0.5)',
+      },
+      modalTitle: {
+        fontSize: '24px',
+        fontWeight: '700',
+        margin: '0 0 8px 0',
+        color: '#22d3ee',
+      },
+      modalSubtitle: {
+        fontSize: '14px',
+        color: '#94a3b8',
+        margin: '0 0 24px 0',
+      },
+      input: {
+        width: '100%',
+        padding: '12px 16px',
+        background: 'rgba(15, 23, 42, 0.6)',
+        border: '1px solid rgba(148, 163, 184, 0.3)',
+        borderRadius: '8px',
+        fontSize: '16px',
+        color: '#f1f5f9',
+        fontFamily: "'Outfit', sans-serif",
+        marginBottom: '24px',
+        outline: 'none',
+        transition: 'border-color 0.2s',
+        boxSizing: 'border-box',
+      },
+      modalActions: {
+        display: 'flex',
+        gap: '12px',
+        justifyContent: 'flex-end',
+      },
+      cancelButton: {
+        padding: '10px 20px',
+        background: 'rgba(148, 163, 184, 0.1)',
+        border: '1px solid rgba(148, 163, 184, 0.3)',
+        borderRadius: '8px',
+        color: '#cbd5e1',
+        fontSize: '14px',
+        cursor: 'pointer',
+        fontFamily: "'Outfit', sans-serif",
+        fontWeight: '500',
+        transition: 'all 0.2s',
+      },
+      bookButton: {
+        padding: '10px 24px',
+        background: 'linear-gradient(135deg, #22d3ee 0%, #06b6d4 100%)',
+        border: 'none',
+        borderRadius: '8px',
+        color: '#0f172a',
+        fontSize: '14px',
+        fontWeight: '600',
+        cursor: 'pointer',
+        fontFamily: "'Outfit', sans-serif",
+        transition: 'all 0.2s',
+        boxShadow: '0 4px 12px rgba(34, 211, 238, 0.3)',
+      },
+      infoPanel: {
+        position: 'fixed',
+        bottom: '24px',
+        right: '24px',
+        background: 'linear-gradient(135deg, #1e293b 0%, #0f172a 100%)',
+        borderRadius: '12px',
+        padding: '20px',
+        border: '1px solid rgba(148, 163, 184, 0.2)',
+        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
+        minWidth: '250px',
+        animation: 'fadeIn 0.3s ease-out',
+      },
+      infoPanelContent: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '12px',
+      },
+      infoPanelTitle: {
+        fontSize: '18px',
+        fontWeight: '700',
+        color: '#22d3ee',
+        margin: 0,
+      },
+      infoPanelDetail: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+        fontSize: '14px',
+        color: '#cbd5e1',
+      },
+      closeInfoButton: {
+        marginTop: '8px',
+        padding: '8px 16px',
+        background: 'rgba(148, 163, 184, 0.1)',
+        border: '1px solid rgba(148, 163, 184, 0.3)',
+        borderRadius: '6px',
+        color: '#cbd5e1',
+        fontSize: '13px',
+        cursor: 'pointer',
+        fontFamily: "'Outfit', sans-serif",
+        fontWeight: '500',
+      },
+      settingsContent: {
+        maxHeight: '400px',
+        overflowY: 'auto',
+        marginBottom: '24px',
+      },
+      rowConfig: {
+        background: 'rgba(15, 23, 42, 0.6)',
+        border: '1px solid rgba(148, 163, 184, 0.2)',
+        borderRadius: '8px',
+        padding: '16px',
+        marginBottom: '12px',
+      },
+      rowConfigHeader: {
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: '12px',
+      },
+      rowConfigTitle: {
+        fontSize: '16px',
+        fontWeight: '600',
+        color: '#22d3ee',
+      },
+      removeRowButton: {
+        padding: '6px 12px',
+        background: 'rgba(248, 113, 113, 0.2)',
+        border: '1px solid rgba(248, 113, 113, 0.4)',
+        borderRadius: '6px',
+        color: '#fca5a5',
+        fontSize: '12px',
+        cursor: 'pointer',
+        fontFamily: "'Outfit', sans-serif",
+        fontWeight: '500',
+      },
+      rowConfigInputs: {
+        display: 'grid',
+        gridTemplateColumns: '1fr 1fr',
+        gap: '12px',
+      },
+      inputGroup: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '6px',
+      },
+      inputLabel: {
+        fontSize: '12px',
+        color: '#94a3b8',
+        textTransform: 'uppercase',
+        letterSpacing: '0.05em',
+      },
+      numberInput: {
+        padding: '8px 12px',
+        background: 'rgba(15, 23, 42, 0.8)',
+        border: '1px solid rgba(148, 163, 184, 0.3)',
+        borderRadius: '6px',
+        fontSize: '14px',
+        color: '#f1f5f9',
+        fontFamily: "'Outfit', sans-serif",
+        outline: 'none',
+      },
+      selectInput: {
+        padding: '8px 12px',
+        background: 'rgba(15, 23, 42, 0.8)',
+        border: '1px solid rgba(148, 163, 184, 0.3)',
+        borderRadius: '6px',
+        fontSize: '14px',
+        color: '#f1f5f9',
+        fontFamily: "'Outfit', sans-serif",
+        outline: 'none',
+        cursor: 'pointer',
+      },
+      addRowButton: {
+        width: '100%',
+        padding: '12px',
+        background: 'rgba(34, 211, 238, 0.1)',
+        border: '1px dashed rgba(34, 211, 238, 0.4)',
+        borderRadius: '8px',
+        color: '#22d3ee',
+        fontSize: '14px',
+        fontWeight: '600',
+        cursor: 'pointer',
+        fontFamily: "'Outfit', sans-serif",
+        transition: 'all 0.2s',
+      },
+      settingsFooter: {
+        borderTop: '1px solid rgba(148, 163, 184, 0.2)',
+        paddingTop: '16px',
+      },
+      settingsWarning: {
+        fontSize: '13px',
+        color: '#fb923c',
+        marginBottom: '16px',
+        padding: '12px',
+        background: 'rgba(251, 146, 60, 0.1)',
+        borderRadius: '6px',
+        border: '1px solid rgba(251, 146, 60, 0.3)',
+      },
+      noResults: {
+        textAlign: 'center',
+        padding: '60px 20px',
+      },
+      noResultsText: {
+        fontSize: '18px',
+        color: '#94a3b8',
+        marginBottom: '20px',
+      },
+      clearFiltersButtonLarge: {
+        padding: '12px 24px',
+        background: 'linear-gradient(135deg, #22d3ee 0%, #06b6d4 100%)',
+        border: 'none',
+        borderRadius: '8px',
+        color: '#0f172a',
+        fontSize: '14px',
+        fontWeight: '600',
+        cursor: 'pointer',
+        fontFamily: "'Outfit', sans-serif",
+        transition: 'all 0.2s',
+        boxShadow: '0 4px 12px rgba(34, 211, 238, 0.3)',
+      },
+    };
+
+    ReactDOM.render(<DeskManagement />, document.getElementById('root'));
+  </script>
+</body>
+</html>
